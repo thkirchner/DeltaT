@@ -1,0 +1,299 @@
+<!DOCTYPE html>
+<!--
+Main screen of the multiplayer ΔT game, opened by the teacher. This tab hosts
+the game: students' browsers connect to it directly (WebRTC, introduced by the
+public PeerJS service), so keep it open and visible. It shows every player's
+particles superimposed in one box, one colour per player. Point at a name in the
+leaderboard to single that player out.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ΔT - all demons</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-wrap: wrap; gap: 12px; padding: 12px; overflow: auto;
+    background: #1e1e1e; color: #f0f0f0; font-family: system-ui, sans-serif;
+  }
+  main { flex: 1 1 300px; min-width: 0; min-height: 70%; position: relative; }
+  canvas {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+  }
+  aside { flex: 0 1 360px; display: flex; flex-direction: column; min-height: 0; }
+  h1 { margin: 0; font-size: 1.4rem; }
+  p { margin: 8px 0; color: #ccc; }
+  #joinUrl { font-size: 1.3rem; color: #ffd76a; word-break: break-all; }
+  #code { font-size: 2.4rem; letter-spacing: 0.15em; color: #ffd76a; vertical-align: middle; }
+  #status { font-size: 1.2rem; color: #f0f0f0; }
+  label { display: block; margin: 6px 0 0; }
+  label output { float: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; }
+  button {
+    width: 100%; margin-top: 8px; padding: 10px; font-size: 1.1rem;
+    border: 0; border-radius: 6px; background: #2f7d4a; color: white; cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; }
+  [hidden] { display: none; }
+  ol { flex: 1; min-height: 8em; overflow: auto; margin: 8px 0; padding-left: 2em; }
+  li { padding: 3px 4px; font-size: 1.1rem; }
+  li:hover { background: #333; }
+  li b { float: right; font-variant-numeric: tabular-nums; }
+  li.away { opacity: 0.5; }
+</style>
+</head>
+<body>
+<main><canvas id="canvas" width="600" height="900"></canvas></main>
+<aside>
+  <h1>ΔT - Maxwell's demons</h1>
+  <p>Join at <a id="joinUrl" target="_blank" rel="noopener">…</a></p>
+  <p>Game code <b id="code">…</b></p>
+  <p id="status" role="status">Connecting…</p>
+  <form id="settings"></form>
+  <button type="button" id="start" disabled>Start round</button>
+  <button type="button" id="end" hidden>End round now</button>
+  <button type="button" id="lobby" hidden>Back to lobby</button>
+  <ol id="board"></ol>
+</aside>
+
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"
+  integrity="sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu"
+  crossorigin="anonymous"></script>
+<script src="lobby.js"></script>
+<script>
+"use strict";
+
+const WIDTH = 600, HEIGHT = 900, WALL = 8, MIDDLE = HEIGHT / 2;
+const POINTS_PER_KELVIN = 100;
+const CODE_LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";   // no 0/O, 1/I/L
+
+const $ = (id) => document.getElementById(id);
+const context = $("canvas").getContext("2d");
+const rows = new Map();
+const lobby = new Lobby();
+const connections = new Map();     // player token -> { channel, sent, at }
+let state = lobby.adminView(), highlighted = null;
+let code = sessionStorage.getItem("demonHostCode") || newCode();
+let peer = null, ready = false, taken = 0;
+
+function newCode() {
+  return Array.from(crypto.getRandomValues(new Uint32Array(5)),
+    (n) => CODE_LETTERS[n % CODE_LETTERS.length]).join("");
+}
+
+// Makes this tab reachable under the game code.
+function host() {
+  peer = new Peer(peerId(code));
+  peer.on("open", () => {
+    ready = true;
+    taken = 0;
+    sessionStorage.setItem("demonHostCode", code);
+  });
+  peer.on("connection", accept);
+  peer.on("error", (error) => {
+    // Right after a reload our own code can still be registered for a moment.
+    if (error.type === "unavailable-id" && ++taken > 5) {
+      code = newCode();
+      taken = 0;
+    }
+  });
+  // Lost the PeerJS service: connected players stay, new ones have to wait.
+  peer.on("disconnected", () => setTimeout(() => {
+    if (!peer.destroyed && peer.disconnected) peer.reconnect();
+  }, 2000));
+  peer.on("close", () => {
+    ready = false;
+    setTimeout(host, 3000);
+  });
+}
+
+function accept(channel) {
+  let token = null;
+  const current = () => connections.get(token)?.channel === channel;
+  channel.on("data", (message) => {
+    if (!message || typeof message !== "object") return;
+    if (message.type === "join") {
+      if (!lobby.join(message.token, message.name)) {
+        channel.send({ type: "full" });
+        return;
+      }
+      token = message.token;
+      const old = connections.get(token);
+      connections.set(token, { channel, sent: "", at: 0 });
+      if (old && old.channel !== channel) old.channel.close();
+      sendViews();
+    } else if (current()) {
+      lobby.seen(token);
+      if (message.type === "state") {
+        lobby.update(token, message);
+        // Acknowledged even if too late, so that the player stops repeating it.
+        if (message.done) channel.send({ type: "ack", round: message.round });
+      }
+    }
+  });
+  channel.on("close", () => {
+    if (!current()) return;
+    connections.delete(token);
+    lobby.leave(token);
+  });
+}
+
+// Each player gets their view when it changes, and every second as a sign of life.
+function sendViews() {
+  const now = performance.now();
+  for (const [token, connection] of connections) {
+    if (!connection.channel.open) continue;
+    const view = { type: "view", ...lobby.playerView(token) };
+    const text = JSON.stringify(view);
+    if (text !== connection.sent || now - connection.at >= 1000) {
+      connection.channel.send(view);
+      connection.sent = text;
+      connection.at = now;
+    }
+  }
+}
+
+function refresh() {
+  state = lobby.adminView();
+  sendViews();
+  updatePanel();
+  draw();
+}
+
+// The sliders are taken from the game page, so ranges and defaults always match.
+async function loadSettings() {
+  const page = new DOMParser().parseFromString(
+    await (await fetch("index.html")).text(), "text/html");
+  const form = $("settings");
+  form.append(...page.querySelectorAll("#settings label"));
+  for (const input of form.querySelectorAll("input")) {
+    const output = input.parentElement.querySelector("output");
+    const show = () => { output.textContent = input.value + (output.dataset.unit || ""); };
+    input.addEventListener("input", show);
+    show();
+  }
+}
+
+function updatePanel() {
+  const { phase, players } = state;
+  const url = new URL(`./?room=${code}`, location.href).href;
+  $("joinUrl").textContent = ready ? url : "…";
+  if (ready) $("joinUrl").href = url;
+  $("code").textContent = ready ? code : "…";
+
+  const open = players.filter((p) => p.gate).length;
+  $("status").textContent = !ready
+    ? "Connecting to the PeerJS service…"
+    : phase === "lobby"
+      ? `Lobby: ${players.length} player${players.length === 1 ? "" : "s"}`
+      : phase === "results"
+        ? `Round ${state.round} finished`
+        : state.startsIn > 0
+          ? `Get ready… ${Math.ceil(state.startsIn)}`
+          : state.timeLeft > 0
+            ? `${state.timeLeft} s left · ${open}/${players.length} gates open`
+            : "Time's up, waiting for the last scores…";
+
+  $("settings").hidden = phase === "running";
+  $("start").hidden = phase === "running";
+  $("start").disabled = !players.some((p) => p.connected);
+  $("end").hidden = phase !== "running";
+  $("lobby").hidden = phase !== "results";
+
+  // Rows are reused, so that pointing at a name survives the live updates.
+  for (const [id, row] of rows) {
+    if (!players.some((p) => p.id === id)) {
+      row.remove();
+      rows.delete(id);
+      if (highlighted === id) highlighted = null;
+    }
+  }
+  players.forEach((player, index) => {
+    let row = rows.get(player.id);
+    if (!row) {
+      row = document.createElement("li");
+      row.append(document.createElement("span"), document.createElement("b"));
+      row.style.color = `hsl(${player.hue} 90% 65%)`;
+      row.addEventListener("pointerenter", () => { highlighted = player.id; draw(); });
+      row.addEventListener("pointerleave", () => { highlighted = null; draw(); });
+      rows.set(player.id, row);
+    }
+    const [name, score] = row.children;
+    name.textContent = player.name;
+    score.textContent = phase === "lobby" ? "" :
+      `${player.delta.toFixed(2)} K · ${Math.round(player.delta * POINTS_PER_KELVIN)} pts` +
+      (player.done ? " ✓" : "");
+    row.classList.toggle("away", !player.connected);
+    if ($("board").children[index] !== row) {
+      $("board").insertBefore(row, $("board").children[index] || null);
+    }
+  });
+}
+
+function draw() {
+  context.clearRect(0, 0, WIDTH, HEIGHT);
+  context.fillStyle = "#252526";
+  context.fillRect(0, 0, WIDTH, HEIGHT);
+  const settings = state && state.settings;
+  const players = state ? state.players : [];
+
+  const gateWidth = WIDTH * (settings ? settings.gate : 30) / 100;
+  const gateLeft = (WIDTH - gateWidth) / 2;
+  // Smaller dots for bigger classes, so that the box does not just fill up.
+  const crowd = Math.max(players.length, 1);
+  const size = Math.min(1, Math.max(2 / Math.sqrt(crowd), 0.4));
+
+  // The highlighted player is drawn last, on top of everybody else.
+  const ordered = [...players].sort((a, b) =>
+    (a.id === highlighted) - (b.id === highlighted));
+  for (const player of ordered) {
+    const own = player.id === highlighted;
+    context.globalAlpha = highlighted === null ? 0.65 : own ? 1 : 0.1;
+    context.fillStyle = `hsl(${player.hue} 90% 60%)`;
+    const radius = settings ? settings.radius * (own ? 1 : size) : 0;
+    for (let i = 0; i < player.particles.length; i += 2) {
+      context.beginPath();
+      context.arc(player.particles[i], player.particles[i + 1], radius, 0, 2 * Math.PI);
+      context.fill();
+    }
+  }
+  context.globalAlpha = 1;
+
+  context.fillStyle = "#cfcfcf";
+  context.fillRect(0, MIDDLE - WALL / 2, gateLeft, WALL);
+  context.fillRect(gateLeft + gateWidth, MIDDLE - WALL / 2, gateLeft, WALL);
+  // One gate for all: red fades to green as more players open theirs.
+  const chosen = players.find((p) => p.id === highlighted);
+  const open = chosen ? Number(chosen.gate) :
+    players.filter((p) => p.gate).length / crowd;
+  context.fillStyle = `rgb(${255 - 175 * open},${64 + 191 * open},${64 + 56 * open})`;
+  context.fillRect(gateLeft, MIDDLE - WALL / 2, gateWidth, WALL);
+}
+
+$("start").addEventListener("click", () => {
+  lobby.start(Object.fromEntries(
+    [...new FormData($("settings"))].map(([name, value]) => [name, Number(value)])));
+  refresh();
+});
+$("end").addEventListener("click", () => { lobby.end(); refresh(); });
+$("lobby").addEventListener("click", () => { lobby.reset(); refresh(); });
+// The lobby and the scores live in this tab only.
+addEventListener("beforeunload", (event) => {
+  if (connections.size) event.preventDefault();
+});
+
+if (typeof Peer === "undefined") {
+  $("status").textContent =
+    "Could not load the connection library. Check the internet connection and reload.";
+} else {
+  loadSettings().then(() => {
+    host();
+    setInterval(refresh, 100);
+  });
+}
+draw();
+</script>
+</body>
+</html>

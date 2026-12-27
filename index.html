@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<!--
+ΔT - Maxwell's demons, multiplayer: the page students open. Join with a name and
+the game code shown on the main screen (admin.html), then hold the screen (or
+mouse button) to open the gate. The top chamber is the hot side: when time is
+up, you score 100 points per kelvin of ΔT = T(top) - T(bottom), negative if the
+top ends up colder. Reduced units: k_B = m = 1.
+
+The script below is the game itself; player.js drives it through its globals.
+The settings form is hidden here: admin.html borrows its sliders.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ΔT - Maxwell's demons</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    display: flex; flex-direction: column; overflow: hidden;
+    background: #1e1e1e; color: #f0f0f0; font-family: system-ui, sans-serif;
+  }
+  body.playing {
+    touch-action: none; user-select: none;
+    -webkit-user-select: none; -webkit-touch-callout: none; cursor: pointer;
+  }
+  header { display: flex; justify-content: space-around; padding: 8px; text-align: center; }
+  header span { display: block; font-size: 0.8rem; color: #bbb; }
+  header b { font-size: 1.3rem; font-variant-numeric: tabular-nums; }
+  .hot, header .hot span { color: #ff6b6b; }
+  .cold, header .cold span { color: #6bb0ff; }
+  main {
+    flex: 1; min-height: 0; margin: 0 8px 8px;
+    display: flex; align-items: center; justify-content: center; overflow: hidden;
+  }
+  canvas { display: block; background: #252526; }
+  .overlay {
+    position: fixed; inset: 0; display: flex; overflow: auto; padding: 16px;
+    background: rgba(0, 0, 0, 0.7);
+  }
+  .overlay[hidden] { display: none; }
+  .panel {
+    margin: auto; width: min(100%, 420px); padding: 20px;
+    background: #2d2d30; border: 1px solid #555; border-radius: 10px;
+  }
+  h1 { margin: 0 0 8px; font-size: 1.4rem; }
+  p { margin: 8px 0; color: #ccc; }
+  label { display: block; margin: 12px 0 0; }
+  label output { float: right; font-variant-numeric: tabular-nums; }
+  input[type=range] { width: 100%; }
+  button {
+    width: 100%; margin-top: 16px; padding: 12px; font-size: 1.1rem;
+    border: 0; border-radius: 6px; background: #2f7d4a; color: white; cursor: pointer;
+  }
+  button:disabled { opacity: 0.5; }
+  #score { font-size: 3rem; margin: 8px 0; text-align: center; color: #ffd76a; }
+</style>
+</head>
+<body>
+<header>
+  <div class="hot"><span>Hot (top)</span><b id="hotT">–</b></div>
+  <div><span>ΔT</span><b id="deltaT">–</b></div>
+  <div><span>Time left</span><b id="timeLeft">–</b></div>
+  <div class="cold"><span>Cold (bottom)</span><b id="coldT">–</b></div>
+</header>
+<main><canvas id="canvas"></canvas></main>
+
+<div class="overlay" id="setup">
+  <form class="panel" id="settings">
+    <h1>ΔT - Maxwell's demons</h1>
+    <p><b>Hold the screen to open the gate.</b> Release to close it. Send fast
+      (red) particles up and slow (blue) particles down to make the
+      <span class="hot">top hot</span> and the
+      <span class="cold">bottom cold</span> before time runs out. A colder top
+      scores negative points.</p>
+    <label>Particles <output></output>
+      <input type="range" name="count" min="10" max="400" step="10" value="100"></label>
+    <label>Start temperature <output data-unit=" K"></output>
+      <input type="range" name="temperature" min="1" max="50" step="1" value="15"></label>
+    <label>Particle radius <output></output>
+      <input type="range" name="radius" min="4" max="14" step="1" value="8"></label>
+    <label>Gate size <output data-unit=" %"></output>
+      <input type="range" name="gate" min="10" max="80" step="5" value="30"></label>
+    <label>Simulation speed <output data-unit="×"></output>
+      <input type="range" name="speed" min="0.25" max="3" step="0.25" value="1"></label>
+    <label>Round time <output data-unit=" s"></output>
+      <input type="range" name="duration" min="10" max="180" step="5" value="45"></label>
+    <button type="submit">Start</button>
+  </form>
+</div>
+
+<div class="overlay" id="result" hidden>
+  <div class="panel">
+    <h1>Time's up!</h1>
+    <div id="score"></div>
+    <p>ΔT = <span id="finalDelta"></span><br>
+      <span class="hot">Top <span id="finalHot"></span></span> ·
+      <span class="cold">Bottom <span id="finalCold"></span></span></p>
+    <button type="button" id="again">Play again</button>
+  </div>
+</div>
+
+<script>
+"use strict";
+
+const WIDTH = 600, HEIGHT = 900, WALL = 8, MIDDLE = HEIGHT / 2;
+const STEP = 1 / 120;          // seconds of play per physics step
+const TIME_SCALE = 25;         // simulation time units per second at 1× speed
+const POINTS_PER_KELVIN = 100;
+
+const $ = (id) => document.getElementById(id);
+const canvas = $("canvas");
+const context = canvas.getContext("2d");
+const form = $("settings");
+const pointers = new Set();
+
+let settings, particles = [];
+let phase = "setup";           // "setup" | "running" | "done"
+let gateOpen = false, gateLeft = 0, gateRight = 0;
+let stepsDone = 0, totalSteps = 0, lastTime = 0, backlog = 0;
+
+function readSettings() {
+  return Object.fromEntries(
+    [...new FormData(form)].map(([name, value]) => [name, Number(value)]));
+}
+
+function randomNormal() {
+  return Math.sqrt(-2 * Math.log(1 - Math.random())) *
+    Math.cos(2 * Math.PI * Math.random());
+}
+
+// Both chambers start with half the particles at exactly the same temperature,
+// so every bit of ΔT is earned with the gate.
+function createParticles({ count, temperature, radius }) {
+  const created = [];
+  const chamberHeight = MIDDLE - WALL / 2;
+  const columns = Math.floor(WIDTH / (2 * radius));
+  const rows = Math.floor(chamberHeight / (2 * radius));
+
+  for (const side of [0, 1]) {   // 0 = top, 1 = bottom
+    const number = side ? Math.ceil(count / 2) : Math.floor(count / 2);
+    const slots = Array.from({ length: columns * rows }, (_, index) => index);
+    const chamber = [];
+    for (let i = 0; i < number; i++) {
+      const pick = i + Math.floor(Math.random() * (slots.length - i));
+      [slots[i], slots[pick]] = [slots[pick], slots[i]];
+      chamber.push({
+        x: (slots[i] % columns + 0.5) * WIDTH / columns,
+        y: side * (MIDDLE + WALL / 2) +
+          (Math.floor(slots[i] / columns) + 0.5) * chamberHeight / rows,
+        vx: randomNormal(),
+        vy: randomNormal(),
+      });
+    }
+    const scale = Math.sqrt(temperature / chamberTemperature(chamber));
+    for (const p of chamber) {
+      p.vx *= scale;
+      p.vy *= scale;
+    }
+    created.push(...chamber);
+  }
+  return created;
+}
+
+// 2D ideal gas: mean kinetic energy per particle equals k_B T.
+function chamberTemperature(chamber) {
+  if (!chamber.length) return null;
+  return chamber.reduce((sum, p) => sum + p.vx * p.vx + p.vy * p.vy, 0) /
+    (2 * chamber.length);
+}
+
+function measure() {
+  const hot = chamberTemperature(particles.filter((p) => p.y < MIDDLE));
+  const cold = chamberTemperature(particles.filter((p) => p.y >= MIDDLE));
+  // An empty chamber has no temperature, so herding everything to one side scores nothing.
+  const delta = hot === null || cold === null ? 0 : hot - cold;
+  // Rounded once so the shown ΔT and the points always agree.
+  return { hot, cold, delta: Math.round(delta * 100) / 100 };
+}
+
+function contain(p) {
+  const r = settings.radius;
+  if (p.x < r) { p.x = r; p.vx = Math.abs(p.vx); }
+  if (p.x > WIDTH - r) { p.x = WIDTH - r; p.vx = -Math.abs(p.vx); }
+  if (p.y < r) { p.y = r; p.vy = Math.abs(p.vy); }
+  if (p.y > HEIGHT - r) { p.y = HEIGHT - r; p.vy = -Math.abs(p.vy); }
+
+  if (Math.abs(p.y - MIDDLE) >= r + WALL / 2) return;
+  const segments = gateOpen ? [[0, gateLeft], [gateRight, WIDTH]] : [[0, WIDTH]];
+  for (const [from, to] of segments) {
+    const nearestX = Math.min(Math.max(p.x, from), to);
+    const nearestY = Math.min(Math.max(p.y, MIDDLE - WALL / 2), MIDDLE + WALL / 2);
+    const dx = p.x - nearestX, dy = p.y - nearestY;
+    const distance = Math.hypot(dx, dy);
+    if (distance >= r) continue;
+    if (distance === 0) {
+      // Centre is inside the wall (e.g. the gate shut on it): eject to the nearer side.
+      const direction = p.y < MIDDLE ? -1 : 1;
+      p.y = MIDDLE + direction * (WALL / 2 + r);
+      p.vy = direction * Math.abs(p.vy);
+      continue;
+    }
+    const nx = dx / distance, ny = dy / distance;
+    p.x = nearestX + nx * r;
+    p.y = nearestY + ny * r;
+    const approach = p.vx * nx + p.vy * ny;
+    if (approach < 0) {
+      p.vx -= 2 * approach * nx;
+      p.vy -= 2 * approach * ny;
+    }
+  }
+}
+
+// Elastic collisions of equal-mass discs, using a grid to find neighbours.
+function collide() {
+  const diameter = 2 * settings.radius;
+  const columns = Math.floor(WIDTH / diameter) + 3;
+  const cells = new Map();
+  for (const p of particles) {
+    const column = Math.floor(p.x / diameter), row = Math.floor(p.y / diameter);
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        for (const other of cells.get((row + dy) * columns + column + dx) || []) {
+          collidePair(other, p, diameter);
+        }
+      }
+    }
+    const key = row * columns + column;
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(p);
+  }
+}
+
+function collidePair(a, b, diameter) {
+  const dx = b.x - a.x, dy = b.y - a.y;
+  const squared = dx * dx + dy * dy;
+  if (squared >= diameter * diameter) return;
+  const distance = Math.sqrt(squared);
+  const nx = distance ? dx / distance : 1, ny = distance ? dy / distance : 0;
+  const push = (diameter - distance) / 2;
+  a.x -= nx * push; a.y -= ny * push;
+  b.x += nx * push; b.y += ny * push;
+  const approach = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+  if (approach < 0) {
+    a.vx += approach * nx; a.vy += approach * ny;
+    b.vx -= approach * nx; b.vy -= approach * ny;
+  }
+}
+
+function step() {
+  const dt = STEP * TIME_SCALE * settings.speed;
+  const fastest = particles.reduce((max, p) => Math.max(max, Math.hypot(p.vx, p.vy)), 0);
+  // Small enough moves that nothing can tunnel through the wall.
+  const substeps = Math.max(1, Math.ceil(fastest * dt / (settings.radius / 2)));
+  for (let i = 0; i < substeps; i++) {
+    for (const p of particles) {
+      p.x += p.vx * dt / substeps;
+      p.y += p.vy * dt / substeps;
+      contain(p);
+    }
+    collide();
+    particles.forEach(contain);
+  }
+}
+
+function start() {
+  settings = readSettings();
+  const gateWidth = WIDTH * settings.gate / 100;
+  gateLeft = (WIDTH - gateWidth) / 2;
+  gateRight = gateLeft + gateWidth;
+  particles = createParticles(settings);
+  totalSteps = Math.round(settings.duration / STEP);
+  stepsDone = 0;
+  backlog = 0;
+  pointers.clear();
+  gateOpen = false;
+  phase = "running";
+  document.body.classList.add("playing");
+  $("setup").hidden = true;
+  resize();
+  updateHud();
+}
+
+function finish() {
+  phase = "done";
+  gateOpen = false;
+  pointers.clear();
+  document.body.classList.remove("playing");
+  const { hot, cold, delta } = measure();
+  $("score").textContent = `${Math.round(delta * POINTS_PER_KELVIN)} points`;
+  $("finalDelta").textContent = `${delta.toFixed(2)} K`;
+  $("finalHot").textContent = format(hot);
+  $("finalCold").textContent = format(cold);
+  $("result").hidden = false;
+  // Stops a player who is still tapping from skipping past the score.
+  $("again").disabled = true;
+  setTimeout(() => { $("again").disabled = false; }, 800);
+}
+
+const format = (temperature) =>
+  temperature === null ? "empty" : `${temperature.toFixed(1)} K`;
+
+function updateHud() {
+  const { hot, cold, delta } = measure();
+  $("hotT").textContent = format(hot);
+  $("coldT").textContent = format(cold);
+  $("deltaT").textContent = `${delta.toFixed(2)} K`;
+  $("timeLeft").textContent = `${Math.ceil((totalSteps - stepsDone) * STEP - 1e-9)} s`;
+}
+
+function resize() {
+  const stage = canvas.parentElement;
+  const scale = Math.min(stage.clientWidth / WIDTH, stage.clientHeight / HEIGHT);
+  canvas.style.width = `${WIDTH * scale}px`;
+  canvas.style.height = `${HEIGHT * scale}px`;
+  canvas.width = Math.round(WIDTH * scale * devicePixelRatio);
+  canvas.height = Math.round(HEIGHT * scale * devicePixelRatio);
+}
+
+function draw() {
+  const k = canvas.width / WIDTH;
+  context.setTransform(k, 0, 0, k, 0, 0);
+  context.clearRect(0, 0, WIDTH, HEIGHT);
+  if (!settings) return;
+
+  // Blue = slow, white = typical, red = fast (relative to the start temperature).
+  const typical = Math.sqrt(2 * settings.temperature);
+  for (const p of particles) {
+    const t = Math.min(Math.hypot(p.vx, p.vy) / typical, 2) - 1;
+    const fade = Math.round(255 * (1 - Math.abs(t)));
+    context.fillStyle = t < 0 ? `rgb(${fade},${fade},255)` : `rgb(255,${fade},${fade})`;
+    context.beginPath();
+    context.arc(p.x, p.y, settings.radius, 0, 2 * Math.PI);
+    context.fill();
+  }
+
+  context.fillStyle = "#cfcfcf";
+  context.fillRect(0, MIDDLE - WALL / 2, gateLeft, WALL);
+  context.fillRect(gateRight, MIDDLE - WALL / 2, WIDTH - gateRight, WALL);
+  context.fillStyle = gateOpen ? "rgba(80,255,120,0.25)" : "#ff4040";
+  context.fillRect(gateLeft, MIDDLE - WALL / 2, gateRight - gateLeft, WALL);
+}
+
+function frame(time) {
+  const elapsed = Math.min((time - lastTime) / 1000, 0.1); // no jumps after tab switches
+  lastTime = time;
+  if (phase === "running") {
+    gateOpen = pointers.size > 0;
+    backlog += elapsed;
+    while (backlog >= STEP && stepsDone < totalSteps) {
+      step();
+      stepsDone++;
+      backlog -= STEP;
+    }
+    updateHud();
+    if (stepsDone >= totalSteps) finish();
+  }
+  draw();
+  requestAnimationFrame(frame);
+}
+
+for (const input of form.querySelectorAll("input")) {
+  const output = input.parentElement.querySelector("output");
+  const show = () => { output.textContent = input.value + (output.dataset.unit || ""); };
+  input.addEventListener("input", show);
+  show();
+}
+
+form.addEventListener("submit", (event) => {
+  event.preventDefault();
+  start();
+});
+$("again").addEventListener("click", () => {
+  phase = "setup";
+  $("result").hidden = true;
+  $("setup").hidden = false;
+});
+
+// The only in-game control: the gate is open while anything is pressed.
+addEventListener("pointerdown", (event) => {
+  if (phase !== "running") return;
+  event.preventDefault();
+  pointers.add(event.pointerId);
+});
+for (const type of ["pointerup", "pointercancel"]) {
+  addEventListener(type, (event) => pointers.delete(event.pointerId));
+}
+addEventListener("blur", () => pointers.clear());
+addEventListener("contextmenu", (event) => {
+  if (phase === "running") event.preventDefault();
+});
+addEventListener("resize", resize);
+
+resize();
+requestAnimationFrame(frame);
+</script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"
+  integrity="sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu"
+  crossorigin="anonymous"></script>
+<script src="lobby.js"></script>
+<script src="player.js"></script>
+</body>
+</html>
