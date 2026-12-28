@@ -26,6 +26,7 @@
           style="width:100%;padding:10px;font-size:1.1rem;text-transform:uppercase"></label>
       <button type="submit">Join the lobby</button>
       <p id="status" role="status"></p>
+      <p class="solo"><a href="?solo">Play alone instead</a></p>
     </form>`);
   const join = $("join");
   const status = $("status");
@@ -47,7 +48,7 @@
   let finalSent = true;
 
   function showForm(visible, message) {
-    for (const element of join.querySelectorAll("label, button")) {
+    for (const element of join.querySelectorAll("label, button, .solo")) {
       element.hidden = !visible;
     }
     status.textContent = message;
