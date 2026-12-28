@@ -20,6 +20,9 @@ and all the gases are shown superimposed on a main screen.
 The score is 100 points per kelvin of ΔT = T(top) − T(bottom), negative if the
 top ends up colder.
 
+**Play alone:** <https://thkirchner.github.io/DeltaT/?solo> (no host or internet
+connection needed; you pick the settings yourself).
+
 ## Things to know
 
 - There is no game server. The host tab *is* the server: keep it open and

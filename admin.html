@@ -262,6 +262,10 @@ function draw() {
   context.globalAlpha = 1;
 
   context.fillStyle = "#cfcfcf";
+  context.fillRect(0, 0, WIDTH, WALL);
+  context.fillRect(0, HEIGHT - WALL, WIDTH, WALL);
+  context.fillRect(0, 0, WALL, HEIGHT);
+  context.fillRect(WIDTH - WALL, 0, WALL, HEIGHT);
   context.fillRect(0, MIDDLE - WALL / 2, gateLeft, WALL);
   context.fillRect(gateLeft + gateWidth, MIDDLE - WALL / 2, gateLeft, WALL);
   // One gate for all: red fades to green as more players open theirs.

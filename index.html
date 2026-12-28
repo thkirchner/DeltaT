@@ -54,6 +54,7 @@ The settings form is hidden here: admin.html borrows its sliders.
     border: 0; border-radius: 6px; background: #2f7d4a; color: white; cursor: pointer;
   }
   button:disabled { opacity: 0.5; }
+  a { color: #6bb0ff; }
   #score { font-size: 3rem; margin: 8px 0; text-align: center; color: #ffd76a; }
 </style>
 </head>
@@ -134,8 +135,9 @@ function randomNormal() {
 // so every bit of ΔT is earned with the gate.
 function createParticles({ count, temperature, radius }) {
   const created = [];
-  const chamberHeight = MIDDLE - WALL / 2;
-  const columns = Math.floor(WIDTH / (2 * radius));
+  const chamberHeight = MIDDLE - WALL / 2 - WALL;   // minus the rim
+  const innerWidth = WIDTH - 2 * WALL;
+  const columns = Math.floor(innerWidth / (2 * radius));
   const rows = Math.floor(chamberHeight / (2 * radius));
 
   for (const side of [0, 1]) {   // 0 = top, 1 = bottom
@@ -146,8 +148,8 @@ function createParticles({ count, temperature, radius }) {
       const pick = i + Math.floor(Math.random() * (slots.length - i));
       [slots[i], slots[pick]] = [slots[pick], slots[i]];
       chamber.push({
-        x: (slots[i] % columns + 0.5) * WIDTH / columns,
-        y: side * (MIDDLE + WALL / 2) +
+        x: WALL + (slots[i] % columns + 0.5) * innerWidth / columns,
+        y: (side ? MIDDLE + WALL / 2 : WALL) +
           (Math.floor(slots[i] / columns) + 0.5) * chamberHeight / rows,
         vx: randomNormal(),
         vy: randomNormal(),
@@ -181,10 +183,11 @@ function measure() {
 
 function contain(p) {
   const r = settings.radius;
-  if (p.x < r) { p.x = r; p.vx = Math.abs(p.vx); }
-  if (p.x > WIDTH - r) { p.x = WIDTH - r; p.vx = -Math.abs(p.vx); }
-  if (p.y < r) { p.y = r; p.vy = Math.abs(p.vy); }
-  if (p.y > HEIGHT - r) { p.y = HEIGHT - r; p.vy = -Math.abs(p.vy); }
+  const edge = WALL + r;   // the rim is as thick as the middle wall
+  if (p.x < edge) { p.x = edge; p.vx = Math.abs(p.vx); }
+  if (p.x > WIDTH - edge) { p.x = WIDTH - edge; p.vx = -Math.abs(p.vx); }
+  if (p.y < edge) { p.y = edge; p.vy = Math.abs(p.vy); }
+  if (p.y > HEIGHT - edge) { p.y = HEIGHT - edge; p.vy = -Math.abs(p.vy); }
 
   if (Math.abs(p.y - MIDDLE) >= r + WALL / 2) return;
   const segments = gateOpen ? [[0, gateLeft], [gateRight, WIDTH]] : [[0, WIDTH]];
@@ -336,6 +339,10 @@ function draw() {
   }
 
   context.fillStyle = "#cfcfcf";
+  context.fillRect(0, 0, WIDTH, WALL);
+  context.fillRect(0, HEIGHT - WALL, WIDTH, WALL);
+  context.fillRect(0, 0, WALL, HEIGHT);
+  context.fillRect(WIDTH - WALL, 0, WALL, HEIGHT);
   context.fillRect(0, MIDDLE - WALL / 2, gateLeft, WALL);
   context.fillRect(gateRight, MIDDLE - WALL / 2, WIDTH - gateRight, WALL);
   context.fillStyle = gateOpen ? "rgba(80,255,120,0.25)" : "#ff4040";
@@ -395,10 +402,24 @@ addEventListener("resize", resize);
 resize();
 requestAnimationFrame(frame);
 </script>
-<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"
-  integrity="sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu"
-  crossorigin="anonymous"></script>
-<script src="lobby.js"></script>
-<script src="player.js"></script>
+<script>
+// ?solo plays alone: no lobby, no host, and the settings form stays visible.
+if (new URLSearchParams(location.search).has("solo")) {
+  form.insertAdjacentHTML("beforeend", '<p><a href="./">Join a class game instead</a></p>');
+} else {
+  for (const src of [
+    "https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js",
+    "lobby.js", "player.js"]) {
+    const script = document.createElement("script");
+    script.src = src;
+    script.async = false;      // keep the order: player.js needs the others
+    if (src.startsWith("https:")) {
+      script.integrity = "sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu";
+      script.crossOrigin = "anonymous";
+    }
+    document.body.append(script);
+  }
+}
+</script>
 </body>
 </html>
