@@ -62,6 +62,7 @@ The settings form is hidden here: admin.html borrows its sliders.
 <header>
   <div class="hot"><span>Hot (top)</span><b id="hotT">–</b></div>
   <div><span>ΔT</span><b id="deltaT">–</b></div>
+  <div><span>S − S₀</span><b id="deltaS">–</b></div>
   <div><span>Time left</span><b id="timeLeft">–</b></div>
   <div class="cold"><span>Cold (bottom)</span><b id="coldT">–</b></div>
 </header>
@@ -116,7 +117,7 @@ const context = canvas.getContext("2d");
 const form = $("settings");
 const pointers = new Set();
 
-let settings, particles = [];
+let settings, particles = [], startEntropy = 0;
 let phase = "setup";           // "setup" | "running" | "done"
 let gateOpen = false, gateLeft = 0, gateRight = 0;
 let stepsDone = 0, totalSteps = 0, lastTime = 0, backlog = 0;
@@ -170,6 +171,17 @@ function chamberTemperature(chamber) {
   if (!chamber.length) return null;
   return chamber.reduce((sum, p) => sum + p.vx * p.vx + p.vy * p.vy, 0) /
     (2 * chamber.length);
+}
+
+// Entropy in units of k_B: S = Σ N (ln(A/N) + ln T + 2) over both chambers,
+// the 2D Sackur–Tetrode form with m = k_B = 1 and the additive constant dropped.
+function entropy() {
+  const area = WIDTH * (HEIGHT - WALL) / 2;
+  return [particles.filter((p) => p.y < MIDDLE), particles.filter((p) => p.y >= MIDDLE)]
+    .reduce((sum, chamber) => chamber.length
+      ? sum + chamber.length * (Math.log(area / chamber.length) +
+        Math.log(chamberTemperature(chamber)) + 2)
+      : sum, 0);
 }
 
 function measure() {
@@ -273,6 +285,7 @@ function start() {
   gateLeft = (WIDTH - gateWidth) / 2;
   gateRight = gateLeft + gateWidth;
   particles = createParticles(settings);
+  startEntropy = entropy();
   totalSteps = Math.round(settings.duration / STEP);
   stepsDone = 0;
   backlog = 0;
@@ -309,6 +322,7 @@ function updateHud() {
   $("hotT").textContent = format(hot);
   $("coldT").textContent = format(cold);
   $("deltaT").textContent = `${delta.toFixed(2)} K`;
+  $("deltaS").textContent = (entropy() - startEntropy).toFixed(1);
   $("timeLeft").textContent = `${Math.ceil((totalSteps - stepsDone) * STEP - 1e-9)} s`;
 }
 

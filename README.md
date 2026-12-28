@@ -23,6 +23,24 @@ top ends up colder.
 **Play alone:** <https://thkirchner.github.io/DeltaT/?solo> (no host or internet
 connection needed; you pick the settings yourself).
 
+## Physics
+
+- The gas is a 2D ideal gas of equal-mass hard discs with perfectly elastic
+  collisions. Units are chosen so that the particle mass m = 1 and the
+  Boltzmann constant k<sub>B</sub> = 1. Temperatures (shown as "K") are therefore
+  just energies, not real kelvin.
+- Each chamber's temperature comes from its mean kinetic energy per particle,
+  ⟨½mv²⟩ = k<sub>B</sub>T (two degrees of freedom), so T = ⟨v²⟩ / 2.
+- **S − S₀** in the header is the entropy change since the round started
+  (S₀ is the initial entropy), in units of k<sub>B</sub>. Per chamber with N particles, area A and temperature T,
+  S = N [ ln(A/N) + ln T + 2 ] (2D Sackur–Tetrode, additive constant dropped);
+  the total is the sum over both chambers.
+- Both chambers start at the same temperature, which is the maximum-entropy
+  state, so S − S₀ ≤ 0 unless particle counts change. For equal counts and small
+  ΔT, S − S₀ ≈ −N·ΔT² / (4T̄²): every kelvin of score is paid for by lowering the
+  gas's entropy. The second law is not violated, as the demon (you) is the one
+  acquiring and erasing the information.
+
 ## Things to know
 
 - There is no game server. The host tab *is* the server: keep it open and
